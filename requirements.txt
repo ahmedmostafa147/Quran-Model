@@ -1,0 +1,8 @@
+fastapi
+aiofiles
+transformers
+torch
+fuzzywuzzy
+python-Levenshtein
+pyarabic
+uvicorn

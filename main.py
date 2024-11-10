@@ -1,95 +1,75 @@
 from fastapi import FastAPI, UploadFile, File, HTTPException, Form
 import aiofiles
-import hashlib
 from transformers import pipeline
 import pyarabic.araby as araby
 import torch
-from Levenshtein import distance
-from functools import lru_cache
-import json
 import os
-import re
+from fuzzywuzzy import fuzz
+import csv
 
 app = FastAPI()
-# تحميل قاعدة البيانات من ملف JSON
-with open('quran.json', 'r', encoding='utf-8') as f:
-    quran_data = json.load(f)
 
-def load_model(model_path: str):
-    device = 0 if torch.cuda.is_available() else 'cpu'
+# تحميل قاعدة البيانات من ملف CSV
+def load_quran_data(csv_file: str):
+    quran_data = {}
+    with open(csv_file, 'r', encoding='utf-8') as f:
+        reader = csv.DictReader(f)
+        for row in reader:
+            surah_number = str(row['sorah'])
+            ayah_number = str(row['ayah'])
+            verse_text = row['text']
+            if surah_number not in quran_data:
+                quran_data[surah_number] = []
+            quran_data[surah_number].append({
+                "ayah_number": ayah_number,
+                "text": verse_text
+            })
+    return quran_data
+
+# استخدام الملف CSV
+quran_data = load_quran_data('ayah_text.csv')
+
+# تحميل النموذج
+def load_model():
     pipe = pipeline(
         task="automatic-speech-recognition",
-        model=model_path,
+        model="tarteel-ai/whisper-base-ar-quran",
         chunk_length_s=30,
-        device=device,
+        device=0 if torch.cuda.is_available() else -1
     )
-    pipe.model.config.forced_decoder_ids = pipe.tokenizer.get_decoder_prompt_ids(language='ar', task="transcribe")
     return pipe
 
-# تحميل نموذج Tarteel
-tarteel_model = load_model(r'D:\AI Projects\whisper-base-ar-quran')
+# تعريف النموذج
+tarteel_model = load_model()
 
-# تنظيف النص
-def clean_text(text):
-    # تنظيف النص
-    text = text.strip()
-    text = re.sub(r'[a-zA-Z]', ' ', text)
-     # إزالة التشكيل
-    text = araby.strip_tashkeel(text)
-    # إزالة المدات
-    text = araby.strip_tatweel(text)
-    # إزالة المسافات الزائدة
-    text = re.sub(' +', ' ', text).strip()
-    # حذف الأرقام
-    text = ''.join([i for i in text if not i.isdigit()])
-    return text
-
-def calculate_hash(file_path):
-    hasher = hashlib.md5()
-    with open(file_path, 'rb') as file:
-        buf = file.read()
-        hasher.update(buf)
-    return hasher.hexdigest()
-
-# كاش لتخزين نتائج التحليل المتكررة@lru_cache(maxsize=128)
-def cached_analysis(file_path: str):
-    # استخدام pipeline لاستخراج النص من الملف الصوتي
+# دالة تحليل الصوت
+def analyze_audio(file_path: str):
     result = tarteel_model(file_path)
     return result['text']
 
+SIMILARITY_THRESHOLD = 80  # تحديد العتبة
 
-# التحقق من النص بناءً على رقم السورة
+# دالة للتحقق من النص
 def verify_text(transcript: str, surah_number: int, quran_data: dict):
-    # تنظيف النص المفرغ
-    transcript_clean = clean_text(transcript)
+    transcript_clean = araby.strip_tashkeel(transcript)
     best_match = None
-    min_errors = float('inf')
-
-    # التحقق إذا كانت السورة موجودة في البيانات
-    if str(surah_number) not in quran_data:
-        return {"error": f"Surah number {surah_number} not found in Quran data."}
-
-    # الحصول على الآيات الخاصة بالسورة المطلوبة
-    verses = quran_data[str(surah_number)]
-
+    highest_similarity = 0
+    verses = quran_data.get(str(surah_number), [])
     for verse in verses:
-        verse_clean = clean_text(verse['text'])
-        errors = distance(transcript_clean, verse_clean)
-        if errors < min_errors:
-            min_errors = errors
-            best_match = verse
-
-    # حساب نسبة الخطأ بناءً على عدد الكلمات
-    if best_match:
-        error_rate = min_errors / len(best_match['text'].split())
-        return {
-            "correct_text": best_match['text'],
-            "transcript": transcript,
-            "error_rate": error_rate,
-        }
-    else:
-        return {"error": "No match found."}
-
+        verse_clean = araby.strip_tashkeel(verse['text'])
+        similarity = fuzz.ratio(transcript_clean, verse_clean)
+        if similarity > highest_similarity and similarity >= SIMILARITY_THRESHOLD:
+            highest_similarity = similarity
+            best_match = {
+                "text": verse_clean,
+                "ayah_number": verse['ayah_number']
+            }
+    return {
+        "correct_text": best_match['text'] if best_match else None,
+        "transcribed_text": transcript,
+        "similarity": highest_similarity,
+        "ayah_number": best_match['ayah_number'] if best_match else None
+    }
 
 @app.post("/analyze/")
 async def analyze_quran(file: UploadFile = File(...), surah_number: int = Form(...)):
@@ -97,35 +77,27 @@ async def analyze_quran(file: UploadFile = File(...), surah_number: int = Form(.
     if not file.filename.endswith(('.mp3', '.wav')):
         raise HTTPException(status_code=400, detail="Invalid file type. Please upload an audio file (mp3 or wav).")
 
-    # التأكد من وجود المجلد "uploads"
-    if not os.path.exists("uploads"):
-        os.makedirs("uploads")
+    # استخدام الملفات المؤقتة
+    async with aiofiles.tempfile.NamedTemporaryFile(delete=False) as tmp_file:
+        while content := await file.read(1024):
+            await tmp_file.write(content)
+        file_path = tmp_file.name
 
-    # حفظ الملف مؤقتاً
-    file_path = f"uploads/{file.filename}"
-    async with aiofiles.open(file_path, 'wb') as out_file:
-        while content := await file.read(1024):  # قراءة المحتوى وتخزينه تدريجياً
-            await out_file.write(content)
+    try:
+        # استخراج النص من الملف الصوتي
+        transcribed_text = analyze_audio(file_path)
+        if not transcribed_text:
+            raise HTTPException(status_code=500, detail="Transcription failed.")
 
-    # حساب الـ hash للملف الصوتي
-    file_hash = calculate_hash(file_path)
+        # مقارنة النصوص
+        analysis_result = verify_text(transcribed_text, surah_number, quran_data)
 
-    # التحقق إذا كانت النتيجة متاحة في الكاش
-    transcribed_text = cached_analysis(file_path)
-
-    if not transcribed_text:
-        raise HTTPException(status_code=500, detail="Transcription failed.")
-
-    # مقارنة النصوص
-    analysis_result = verify_text(transcribed_text, surah_number, quran_data)
-
-    if "error" in analysis_result:
-        raise HTTPException(status_code=400, detail=analysis_result["error"])
-
-    # عرض النتائج
-    return {"transcribed_text": transcribed_text, "correct_text": analysis_result["correct_text"], "error_rate": analysis_result["error_rate"]}
-
-
-if __name__ == "__main__":
-    import uvicorn
-    uvicorn.run(app, host="127.0.0.1", port=8000)
+        return {
+            "transcribed_text": transcribed_text,
+            "correct_text": analysis_result["correct_text"],
+            "similarity": analysis_result["similarity"],
+            "ayah_number": analysis_result["ayah_number"]
+        }
+    finally:
+        # حذف الملف المؤقت بعد الاستخدام
+        os.remove(file_path)
