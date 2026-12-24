@@ -1,20 +1,22 @@
-# 🎙️ Quran Recitation Recognizer
+# 🎙️ Quran Recitation Checker
 
-> Upload a recitation and the API tells you which ayah it is.
+> Upload a recitation and its surah number; the API finds the matching ayah and how close the recitation is.
 
-## Features
-- Speech-to-text with `tarteel-ai/whisper-base-ar-quran`
-- Arabic normalisation (pyarabic) and fuzzy matching against the full Quran text
-- Returns the matching surah and ayah
+## What it does
+- Speech-to-text with the open model `tarteel-ai/whisper-base-ar-quran`
+- Removes diacritics, then fuzzy-matches against every ayah in that surah
+- Returns the ayah number, the correct text and a similarity score (matches need 80 or more)
 
-## Tech
-Python · FastAPI · Hugging Face Transformers · PyTorch
+## Built with
+Python · FastAPI · Hugging Face Transformers · PyTorch · pyarabic
 
 ## Run it
 ```bash
 pip install -r requirements.txt
 uvicorn main:app --reload
 ```
+
+`POST /analyze/` takes a `file` (mp3 or wav) and a `surah_number`.
 
 ---
 Built by [Ahmed Mostafa](https://github.com/ahmedmostafa147)
