@@ -19,4 +19,4 @@ uvicorn main:app --reload
 `POST /analyze/` takes a `file` (mp3 or wav) and a `surah_number`.
 
 ---
-Built by [Ahmed Mostafa](https://github.com/ahmedmostafa147)
+Built by [Ahmed Mustafa](https://github.com/ahmedmostafa147)
